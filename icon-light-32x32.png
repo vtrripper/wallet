@@ -1,0 +1,227 @@
+import type { CryptoId, PriceData, ChartPoint } from './types'
+
+// APIs
+const BINANCE_API = 'https://api.binance.com/api/v3'
+const COINGECKO_API = 'https://api.coingecko.com/api/v3'
+
+// Mapeamento de símbolos para Binance
+const BINANCE_SYMBOLS: Record<CryptoId, string> = {
+  bitcoin: 'BTCBRL',
+  ethereum: 'ETHBRL',
+  dogecoin: 'DOGEBRL',
+}
+
+const BINANCE_SYMBOLS_USD: Record<CryptoId, string> = {
+  bitcoin: 'BTCUSDT',
+  ethereum: 'ETHUSDT',
+  dogecoin: 'DOGEUSDT',
+}
+
+// Buscar preço de uma moeda na Binance
+async function fetchBinancePrice(symbol: string): Promise<number> {
+  const response = await fetch(`${BINANCE_API}/ticker/price?symbol=${symbol}`, {
+    cache: 'no-store',
+  })
+  if (!response.ok) throw new Error('Binance API error')
+  const data = await response.json()
+  return parseFloat(data.price)
+}
+
+// Buscar variação 24h na Binance
+async function fetchBinance24hChange(symbol: string): Promise<number> {
+  const response = await fetch(`${BINANCE_API}/ticker/24hr?symbol=${symbol}`, {
+    cache: 'no-store',
+  })
+  if (!response.ok) throw new Error('Binance API error')
+  const data = await response.json()
+  return parseFloat(data.priceChangePercent)
+}
+
+// Função principal - Binance primeiro, CoinGecko como fallback
+export async function fetchPrices(): Promise<Record<CryptoId, PriceData>> {
+  try {
+    // Tentar Binance primeiro
+    const cryptoIds: CryptoId[] = ['bitcoin', 'ethereum', 'dogecoin']
+    
+    const pricesPromises = cryptoIds.map(async (id) => {
+      const [brlPrice, usdPrice, change24h] = await Promise.all([
+        fetchBinancePrice(BINANCE_SYMBOLS[id]),
+        fetchBinancePrice(BINANCE_SYMBOLS_USD[id]),
+        fetchBinance24hChange(BINANCE_SYMBOLS[id]),
+      ])
+      
+      return {
+        id,
+        data: {
+          brl: brlPrice,
+          usd: usdPrice,
+          brl_24h_change: change24h,
+        },
+      }
+    })
+    
+    const results = await Promise.all(pricesPromises)
+    
+    const prices: Record<CryptoId, PriceData> = {
+      bitcoin: { brl: 0, usd: 0, brl_24h_change: 0 },
+      ethereum: { brl: 0, usd: 0, brl_24h_change: 0 },
+      dogecoin: { brl: 0, usd: 0, brl_24h_change: 0 },
+    }
+    
+    results.forEach(({ id, data }) => {
+      prices[id] = data
+    })
+    
+    return prices
+    
+  } catch {
+    
+    // Fallback para CoinGecko
+    try {
+      const response = await fetch(
+        `${COINGECKO_API}/simple/price?ids=bitcoin,ethereum,dogecoin&vs_currencies=brl,usd&include_24hr_change=true`,
+        { cache: 'no-store' }
+      )
+      
+      if (!response.ok) {
+        throw new Error('CoinGecko API error')
+      }
+      
+      const data = await response.json()
+      
+      const prices = {
+        bitcoin: {
+          brl: data.bitcoin?.brl || 0,
+          usd: data.bitcoin?.usd || 0,
+          brl_24h_change: data.bitcoin?.brl_24h_change || 0,
+        },
+        ethereum: {
+          brl: data.ethereum?.brl || 0,
+          usd: data.ethereum?.usd || 0,
+          brl_24h_change: data.ethereum?.brl_24h_change || 0,
+        },
+        dogecoin: {
+          brl: data.dogecoin?.brl || 0,
+          usd: data.dogecoin?.usd || 0,
+          brl_24h_change: data.dogecoin?.brl_24h_change || 0,
+        },
+      }
+      
+      return prices
+      
+    } catch {
+      // Fallback estático se ambas falharem
+      return {
+        bitcoin: { brl: 580000, usd: 103000, brl_24h_change: 1.2 },
+        ethereum: { brl: 14500, usd: 2580, brl_24h_change: 0.8 },
+        dogecoin: { brl: 1.15, usd: 0.20, brl_24h_change: -0.3 },
+      }
+    }
+  }
+}
+
+// Histórico de preços - Binance Klines primeiro, CoinGecko como fallback
+export async function fetchPriceHistory(cryptoId: CryptoId, days: number = 1): Promise<ChartPoint[]> {
+  try {
+    // Binance Klines API (candles)
+    const symbol = BINANCE_SYMBOLS[cryptoId]
+    const interval = days <= 1 ? '5m' : days <= 7 ? '1h' : '4h'
+    const limit = days <= 1 ? 288 : days <= 7 ? 168 : 180
+    
+    const response = await fetch(
+      `${BINANCE_API}/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`,
+      { cache: 'no-store' }
+    )
+    
+    if (!response.ok) throw new Error('Binance Klines error')
+    
+    const data = await response.json()
+    
+    // Binance retorna: [openTime, open, high, low, close, volume, closeTime, ...]
+    const points: ChartPoint[] = data.map((kline: (string | number)[]) => ({
+      time: Number(kline[0]),
+      value: parseFloat(kline[4] as string), // Close price
+    }))
+    
+    return points
+    
+  } catch {
+    
+    try {
+      const response = await fetch(
+        `${COINGECKO_API}/coins/${cryptoId}/market_chart?vs_currency=brl&days=${days}`,
+        { cache: 'no-store' }
+      )
+      
+      if (!response.ok) throw new Error('CoinGecko history error')
+      
+      const data = await response.json()
+      
+      const points: ChartPoint[] = data.prices.map(([time, value]: [number, number]) => ({
+        time,
+        value,
+      }))
+      
+      return points
+      
+    } catch {
+      return generateMockChartData(cryptoId)
+    }
+  }
+}
+
+function generateMockChartData(cryptoId: CryptoId): ChartPoint[] {
+  const basePrice = {
+    bitcoin: 580000,
+    ethereum: 14500,
+    dogecoin: 1.15,
+  }[cryptoId]
+  
+  const now = Date.now()
+  const points: ChartPoint[] = []
+  const volatility = basePrice * 0.015 // 1.5% volatility
+  
+  for (let i = 288; i >= 0; i--) {
+    const time = now - i * 5 * 60 * 1000
+    const randomChange = (Math.random() - 0.5) * volatility
+    const trend = Math.sin(i / 20) * (volatility / 2)
+    points.push({
+      time,
+      value: basePrice + randomChange + trend,
+    })
+  }
+  
+  return points
+}
+
+export function formatCurrency(value: number, currency: 'BRL' | 'USD' = 'BRL'): string {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
+export function formatCrypto(value: number, decimals: number = 5): string {
+  return value.toLocaleString('pt-BR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })
+}
+
+export function formatPercentage(value: number): string {
+  const sign = value >= 0 ? '+' : ''
+  return `${sign}${value.toFixed(2)}%`
+}
+
+export function formatDate(dateString: string): string {
+  const date = new Date(dateString)
+  return date.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}

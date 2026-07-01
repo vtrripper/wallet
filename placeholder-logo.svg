@@ -1,0 +1,46 @@
+export type CryptoId = 'bitcoin' | 'ethereum' | 'dogecoin'
+
+export interface CryptoAsset {
+  id: CryptoId
+  name: string
+  symbol: string
+  balance: number
+  icon: string
+  color: string
+  gradient: string
+  bgGradient: string
+}
+
+export interface Transaction {
+  id: string
+  type: 'deposit' | 'withdraw' | 'received' | 'sent'
+  amount: number
+  crypto: CryptoId
+  date: string
+  description: string
+  status: 'completed' | 'pending' | 'failed'
+}
+
+export interface User {
+  username: string
+  displayName: string
+  avatar: string | null
+  isAdmin: boolean
+}
+
+export interface PriceData {
+  brl: number
+  usd: number
+  brl_24h_change: number
+}
+
+export interface WalletData {
+  balances: Record<CryptoId, number>
+  transactions: Transaction[]
+  selectedCrypto: CryptoId
+}
+
+export interface ChartPoint {
+  time: number
+  value: number
+}

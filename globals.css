@@ -1,0 +1,755 @@
+'use client'
+
+import { useState, useEffect, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
+import { Logo } from '@/components/logo'
+import { ProfileMenu } from '@/components/profile-menu'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { 
+  getStoredUser, 
+  getWalletData, 
+  setWalletData, 
+  CRYPTO_ASSETS,
+  generateId,
+  DEFAULT_TRANSACTIONS
+} from '@/lib/store'
+import { fetchPrices, formatCurrency, formatCrypto, formatDate } from '@/lib/api'
+import type { CryptoId, PriceData, User, WalletData, Transaction } from '@/lib/types'
+import { 
+  RefreshCw, 
+  Wallet, 
+  History,
+  Plus,
+  Trash2,
+  Edit3,
+  Save,
+  X,
+  AlertTriangle,
+  CheckCircle2,
+  LayoutDashboard,
+  Settings,
+  Users,
+  BarChart3,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Download,
+  Upload,
+  RotateCcw
+} from 'lucide-react'
+import { cn } from '@/lib/utils'
+
+const TRANSACTION_TYPES = [
+  { value: 'deposit', label: 'Depósito', icon: Download },
+  { value: 'withdraw', label: 'Saque', icon: Upload },
+  { value: 'received', label: 'Recebido', icon: ArrowDownLeft },
+  { value: 'sent', label: 'Enviado', icon: ArrowUpRight },
+] as const
+
+export default function AdminPage() {
+  const [user, setUser] = useState<User | null>(null)
+  const [walletData, setWalletDataState] = useState<WalletData | null>(null)
+  const [prices, setPrices] = useState<Record<CryptoId, PriceData> | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [activeTab, setActiveTab] = useState<'balances' | 'transactions' | 'settings'>('balances')
+  const [editingBalance, setEditingBalance] = useState<CryptoId | null>(null)
+  const [balanceInputs, setBalanceInputs] = useState<Record<CryptoId, string>>({
+    bitcoin: '',
+    ethereum: '',
+    dogecoin: ''
+  })
+  const [showAddTransaction, setShowAddTransaction] = useState(false)
+  const [newTransaction, setNewTransaction] = useState({
+    type: 'deposit' as Transaction['type'],
+    amount: '',
+    crypto: 'bitcoin' as CryptoId,
+    description: ''
+  })
+  const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const [mounted, setMounted] = useState(false)
+  const router = useRouter()
+
+  useEffect(() => {
+    setMounted(true)
+    const storedUser = getStoredUser()
+    if (!storedUser) {
+      router.push('/')
+      return
+    }
+    if (!storedUser.isAdmin) {
+      router.push('/dashboard')
+      return
+    }
+    setUser(storedUser)
+    const data = getWalletData()
+    setWalletDataState(data)
+    setBalanceInputs({
+      bitcoin: data.balances.bitcoin.toString(),
+      ethereum: data.balances.ethereum.toString(),
+      dogecoin: data.balances.dogecoin.toString()
+    })
+  }, [router])
+
+  const loadPrices = useCallback(async () => {
+    try {
+      const priceData = await fetchPrices()
+      setPrices(priceData)
+    } catch (error) {
+      console.error('Error loading prices:', error)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!mounted || !user) return
+    
+    const init = async () => {
+      setIsLoading(true)
+      await loadPrices()
+      setIsLoading(false)
+    }
+    
+    init()
+  }, [mounted, user, loadPrices])
+
+  const showNotification = (type: 'success' | 'error', message: string) => {
+    setNotification({ type, message })
+    setTimeout(() => setNotification(null), 3000)
+  }
+
+  const handleSaveBalance = (cryptoId: CryptoId) => {
+    if (!walletData) return
+    
+    const newBalance = parseFloat(balanceInputs[cryptoId])
+    if (isNaN(newBalance) || newBalance < 0) {
+      showNotification('error', 'Valor inválido')
+      return
+    }
+
+    const newData = {
+      ...walletData,
+      balances: {
+        ...walletData.balances,
+        [cryptoId]: newBalance
+      }
+    }
+    
+    setWalletDataState(newData)
+    setWalletData(newData)
+    setEditingBalance(null)
+    showNotification('success', `Saldo de ${CRYPTO_ASSETS[cryptoId].name} atualizado!`)
+  }
+
+  const handleAddTransaction = () => {
+    if (!walletData) return
+    
+    const amount = parseFloat(newTransaction.amount)
+    if (isNaN(amount) || amount <= 0) {
+      showNotification('error', 'Valor inválido')
+      return
+    }
+
+    const transaction: Transaction = {
+      id: generateId(),
+      type: newTransaction.type,
+      amount,
+      crypto: newTransaction.crypto,
+      date: new Date().toISOString(),
+      description: newTransaction.description || getDefaultDescription(newTransaction.type),
+      status: 'completed'
+    }
+
+    // Update balance based on transaction type
+    let newBalance = walletData.balances[newTransaction.crypto]
+    if (newTransaction.type === 'deposit' || newTransaction.type === 'received') {
+      newBalance += amount
+    } else {
+      newBalance = Math.max(0, newBalance - amount)
+    }
+
+    const newData = {
+      ...walletData,
+      balances: {
+        ...walletData.balances,
+        [newTransaction.crypto]: newBalance
+      },
+      transactions: [transaction, ...walletData.transactions]
+    }
+    
+    setWalletDataState(newData)
+    setWalletData(newData)
+    setBalanceInputs(prev => ({
+      ...prev,
+      [newTransaction.crypto]: newBalance.toString()
+    }))
+    
+    setShowAddTransaction(false)
+    setNewTransaction({ type: 'deposit', amount: '', crypto: 'bitcoin', description: '' })
+    showNotification('success', 'Transação adicionada com sucesso!')
+  }
+
+  const handleDeleteTransaction = (transactionId: string) => {
+    if (!walletData) return
+    
+    const transaction = walletData.transactions.find(t => t.id === transactionId)
+    if (!transaction) return
+
+    // Revert balance
+    let newBalance = walletData.balances[transaction.crypto]
+    if (transaction.type === 'deposit' || transaction.type === 'received') {
+      newBalance = Math.max(0, newBalance - transaction.amount)
+    } else {
+      newBalance += transaction.amount
+    }
+
+    const newData = {
+      ...walletData,
+      balances: {
+        ...walletData.balances,
+        [transaction.crypto]: newBalance
+      },
+      transactions: walletData.transactions.filter(t => t.id !== transactionId)
+    }
+    
+    setWalletDataState(newData)
+    setWalletData(newData)
+    setBalanceInputs(prev => ({
+      ...prev,
+      [transaction.crypto]: newBalance.toString()
+    }))
+    showNotification('success', 'Transação removida!')
+  }
+
+  const handleResetData = () => {
+    const defaultData: WalletData = {
+      balances: {
+        bitcoin: CRYPTO_ASSETS.bitcoin.balance,
+        ethereum: CRYPTO_ASSETS.ethereum.balance,
+        dogecoin: CRYPTO_ASSETS.dogecoin.balance,
+      },
+      transactions: DEFAULT_TRANSACTIONS,
+      selectedCrypto: 'bitcoin',
+    }
+    
+    setWalletDataState(defaultData)
+    setWalletData(defaultData)
+    setBalanceInputs({
+      bitcoin: defaultData.balances.bitcoin.toString(),
+      ethereum: defaultData.balances.ethereum.toString(),
+      dogecoin: defaultData.balances.dogecoin.toString()
+    })
+    showNotification('success', 'Dados restaurados ao padrão!')
+  }
+
+  const getDefaultDescription = (type: Transaction['type']) => {
+    const descriptions = {
+      deposit: 'Depósito via admin',
+      withdraw: 'Saque via admin',
+      received: 'Transferência recebida',
+      sent: 'Transferência enviada'
+    }
+    return descriptions[type]
+  }
+
+  const tabs = [
+    { id: 'balances' as const, label: 'Saldos', icon: Wallet },
+    { id: 'transactions' as const, label: 'Transações', icon: History },
+    { id: 'settings' as const, label: 'Configurações', icon: Settings },
+  ]
+
+  if (!mounted || !user || isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="flex flex-col items-center gap-4">
+          <Logo size="lg" />
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+            <span>Carregando painel...</span>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-background via-background to-amber-500/5">
+      {/* Notification */}
+      {notification && (
+        <div className={cn(
+          'fixed top-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg animate-slide-in-right',
+          notification.type === 'success' 
+            ? 'bg-green-500/20 border border-green-500/30 text-green-400' 
+            : 'bg-red-500/20 border border-red-500/30 text-red-400'
+        )}>
+          {notification.type === 'success' ? (
+            <CheckCircle2 className="w-5 h-5" />
+          ) : (
+            <AlertTriangle className="w-5 h-5" />
+          )}
+          <span>{notification.message}</span>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="sticky top-0 z-40 backdrop-blur-xl bg-background/80 border-b border-border/50">
+        <div className="container mx-auto px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <Logo size="sm" />
+            <div className="hidden sm:flex items-center gap-1 px-2 py-1 bg-amber-500/20 rounded-full">
+              <LayoutDashboard className="w-4 h-4 text-amber-500" />
+              <span className="text-xs font-medium text-amber-400">Admin</span>
+            </div>
+          </div>
+          
+          <div className="flex items-center gap-3">
+            <button
+              onClick={loadPrices}
+              className="p-2 rounded-lg hover:bg-muted/50 transition-all"
+              aria-label="Atualizar preços"
+            >
+              <RefreshCw className="w-5 h-5 text-muted-foreground" />
+            </button>
+            
+            <ProfileMenu user={user} />
+          </div>
+        </div>
+      </header>
+
+      {/* Main content */}
+      <main className="container mx-auto px-4 py-6">
+        {/* Stats Overview */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+          {(['bitcoin', 'ethereum', 'dogecoin'] as CryptoId[]).map((cryptoId) => {
+            const asset = CRYPTO_ASSETS[cryptoId]
+            const balance = walletData?.balances[cryptoId] || 0
+            const price = prices?.[cryptoId]
+            const value = price ? balance * price.brl : 0
+
+            return (
+              <Card 
+                key={cryptoId} 
+                className="glass-card border-border/50 overflow-hidden"
+              >
+                <div 
+                  className="h-1"
+                  style={{ backgroundColor: asset.color }}
+                />
+                <CardContent className="p-4">
+                  <div className="flex items-center gap-3">
+                    <div 
+                      className="w-10 h-10 rounded-xl flex items-center justify-center text-lg font-bold"
+                      style={{ 
+                        backgroundColor: `${asset.color}20`,
+                        color: asset.color 
+                      }}
+                    >
+                      {asset.icon}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm text-muted-foreground">{asset.name}</p>
+                      <p className="font-bold tabular-nums">
+                        {formatCrypto(balance, 5)} {asset.symbol}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {formatCurrency(value)}
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          })}
+        </div>
+
+        {/* Tabs */}
+        <div className="flex gap-2 mb-6 overflow-x-auto pb-2">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                'flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition-all whitespace-nowrap',
+                activeTab === tab.id
+                  ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-black'
+                  : 'bg-card hover:bg-muted border border-border'
+              )}
+            >
+              <tab.icon className="w-4 h-4" />
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Balances Tab */}
+        {activeTab === 'balances' && (
+          <Card className="glass-card border-border/50">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Wallet className="w-5 h-5 text-amber-500" />
+                Gerenciar Saldos
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {(['bitcoin', 'ethereum', 'dogecoin'] as CryptoId[]).map((cryptoId) => {
+                const asset = CRYPTO_ASSETS[cryptoId]
+                const isEditing = editingBalance === cryptoId
+
+                return (
+                  <div 
+                    key={cryptoId}
+                    className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-xl bg-muted/30 border border-border/50"
+                  >
+                    <div className="flex items-center gap-3 flex-1">
+                      <div 
+                        className="w-12 h-12 rounded-xl flex items-center justify-center text-xl font-bold"
+                        style={{ 
+                          backgroundColor: `${asset.color}20`,
+                          color: asset.color 
+                        }}
+                      >
+                        {asset.icon}
+                      </div>
+                      <div>
+                        <p className="font-semibold">{asset.name}</p>
+                        <p className="text-sm text-muted-foreground">{asset.symbol}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-1">
+                      {isEditing ? (
+                        <>
+                          <Input
+                            type="number"
+                            step="0.00001"
+                            value={balanceInputs[cryptoId]}
+                            onChange={(e) => setBalanceInputs(prev => ({
+                              ...prev,
+                              [cryptoId]: e.target.value
+                            }))}
+                            className="flex-1"
+                          />
+                          <Button
+                            size="sm"
+                            onClick={() => handleSaveBalance(cryptoId)}
+                            className="bg-green-500 hover:bg-green-600"
+                          >
+                            <Save className="w-4 h-4" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setEditingBalance(null)
+                              setBalanceInputs(prev => ({
+                                ...prev,
+                                [cryptoId]: walletData?.balances[cryptoId].toString() || ''
+                              }))
+                            }}
+                          >
+                            <X className="w-4 h-4" />
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex-1 text-right sm:text-left">
+                            <p className="font-bold tabular-nums text-lg">
+                              {formatCrypto(walletData?.balances[cryptoId] || 0, 8)}
+                            </p>
+                            <p className="text-sm text-muted-foreground">
+                              {prices?.[cryptoId] 
+                                ? formatCurrency((walletData?.balances[cryptoId] || 0) * prices[cryptoId].brl)
+                                : '---'
+                              }
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setEditingBalance(cryptoId)}
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Transactions Tab */}
+        {activeTab === 'transactions' && (
+          <Card className="glass-card border-border/50">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="flex items-center gap-2">
+                <History className="w-5 h-5 text-amber-500" />
+                Gerenciar Transações
+              </CardTitle>
+              <Button
+                onClick={() => setShowAddTransaction(true)}
+                className="bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700"
+              >
+                <Plus className="w-4 h-4 mr-2" />
+                Nova Transação
+              </Button>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-2 max-h-[500px] overflow-y-auto">
+                {walletData?.transactions.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground">
+                    Nenhuma transação registrada
+                  </div>
+                ) : (
+                  walletData?.transactions
+                    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                    .map((transaction) => {
+                      const typeConfig = TRANSACTION_TYPES.find(t => t.value === transaction.type)
+                      const asset = CRYPTO_ASSETS[transaction.crypto]
+                      const isIncoming = transaction.type === 'deposit' || transaction.type === 'received'
+
+                      return (
+                        <div 
+                          key={transaction.id}
+                          className="flex items-center gap-4 p-3 rounded-xl bg-muted/20 hover:bg-muted/30 transition-colors group"
+                        >
+                          <div 
+                            className="w-10 h-10 rounded-lg flex items-center justify-center"
+                            style={{ backgroundColor: `${asset.color}20` }}
+                          >
+                            {typeConfig && <typeConfig.icon className="w-5 h-5" style={{ color: asset.color }} />}
+                          </div>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium">{typeConfig?.label}</span>
+                              <span 
+                                className="text-xs px-1.5 py-0.5 rounded"
+                                style={{ 
+                                  backgroundColor: `${asset.color}20`,
+                                  color: asset.color
+                                }}
+                              >
+                                {asset.symbol}
+                              </span>
+                            </div>
+                            <p className="text-sm text-muted-foreground truncate">
+                              {transaction.description}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {formatDate(transaction.date)}
+                            </p>
+                          </div>
+
+                          <div className="text-right">
+                            <p className={cn(
+                              'font-semibold tabular-nums',
+                              isIncoming ? 'text-green-400' : 'text-red-400'
+                            )}>
+                              {isIncoming ? '+' : '-'}{formatCrypto(transaction.amount, 5)}
+                            </p>
+                          </div>
+
+                          <button
+                            onClick={() => handleDeleteTransaction(transaction.id)}
+                            className="p-2 rounded-lg text-red-400 hover:bg-red-500/20 opacity-0 group-hover:opacity-100 transition-all"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )
+                    })
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Settings Tab */}
+        {activeTab === 'settings' && (
+          <Card className="glass-card border-border/50">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Settings className="w-5 h-5 text-amber-500" />
+                Configurações do Sistema
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-medium text-amber-400">Zona de Perigo</p>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      As ações abaixo afetam todos os dados do simulador.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div className="flex items-center justify-between p-4 rounded-xl bg-muted/30 border border-border/50">
+                  <div>
+                    <p className="font-medium">Restaurar dados padrão</p>
+                    <p className="text-sm text-muted-foreground">
+                      Volta todos os saldos e transações para o estado inicial
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    onClick={handleResetData}
+                    className="border-amber-500/50 text-amber-400 hover:bg-amber-500/10"
+                  >
+                    <RotateCcw className="w-4 h-4 mr-2" />
+                    Restaurar
+                  </Button>
+                </div>
+
+                <div className="flex items-center justify-between p-4 rounded-xl bg-muted/30 border border-border/50">
+                  <div>
+                    <p className="font-medium">Limpar histórico</p>
+                    <p className="text-sm text-muted-foreground">
+                      Remove todas as transações do histórico
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      if (!walletData) return
+                      const newData = { ...walletData, transactions: [] }
+                      setWalletDataState(newData)
+                      setWalletData(newData)
+                      showNotification('success', 'Histórico limpo!')
+                    }}
+                    className="border-red-500/50 text-red-400 hover:bg-red-500/10"
+                  >
+                    <Trash2 className="w-4 h-4 mr-2" />
+                    Limpar
+                  </Button>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-border">
+                <p className="text-xs text-muted-foreground text-center">
+                  ApexVault Simulator v1.0 - Para uso educacional
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </main>
+
+      {/* Add Transaction Modal */}
+      {showAddTransaction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div 
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setShowAddTransaction(false)}
+          />
+          
+          <div className="relative w-full max-w-md bg-card rounded-2xl shadow-2xl border border-border animate-scale-in overflow-hidden">
+            <div className="flex items-center justify-between p-4 border-b border-border">
+              <h3 className="text-xl font-bold">Nova Transação</h3>
+              <button
+                onClick={() => setShowAddTransaction(false)}
+                className="p-2 rounded-lg hover:bg-muted transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <Field>
+                <FieldLabel>Tipo</FieldLabel>
+                <div className="grid grid-cols-2 gap-2">
+                  {TRANSACTION_TYPES.map((type) => (
+                    <button
+                      key={type.value}
+                      onClick={() => setNewTransaction(prev => ({ ...prev, type: type.value }))}
+                      className={cn(
+                        'flex items-center gap-2 p-3 rounded-lg border transition-all',
+                        newTransaction.type === type.value
+                          ? 'border-primary bg-primary/10'
+                          : 'border-border hover:border-primary/50'
+                      )}
+                    >
+                      <type.icon className="w-4 h-4" />
+                      <span className="text-sm">{type.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </Field>
+
+              <Field>
+                <FieldLabel>Moeda</FieldLabel>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['bitcoin', 'ethereum', 'dogecoin'] as CryptoId[]).map((cryptoId) => {
+                    const asset = CRYPTO_ASSETS[cryptoId]
+                    return (
+                      <button
+                        key={cryptoId}
+                        onClick={() => setNewTransaction(prev => ({ ...prev, crypto: cryptoId }))}
+                        className={cn(
+                          'flex flex-col items-center gap-1 p-3 rounded-lg border transition-all',
+                          newTransaction.crypto === cryptoId
+                            ? 'border-primary'
+                            : 'border-border hover:border-primary/50'
+                        )}
+                        style={newTransaction.crypto === cryptoId ? { 
+                          backgroundColor: `${asset.color}20`,
+                          borderColor: asset.color
+                        } : undefined}
+                      >
+                        <span className="text-lg" style={{ color: asset.color }}>{asset.icon}</span>
+                        <span className="text-xs">{asset.symbol}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </Field>
+
+              <Field>
+                <FieldLabel>Valor</FieldLabel>
+                <Input
+                  type="number"
+                  step="0.00001"
+                  placeholder="0.00000"
+                  value={newTransaction.amount}
+                  onChange={(e) => setNewTransaction(prev => ({ ...prev, amount: e.target.value }))}
+                />
+              </Field>
+
+              <Field>
+                <FieldLabel>Descrição (opcional)</FieldLabel>
+                <Input
+                  type="text"
+                  placeholder="Ex: Depósito via PIX"
+                  value={newTransaction.description}
+                  onChange={(e) => setNewTransaction(prev => ({ ...prev, description: e.target.value }))}
+                />
+              </Field>
+
+              <div className="flex gap-3 pt-4">
+                <Button
+                  variant="outline"
+                  onClick={() => setShowAddTransaction(false)}
+                  className="flex-1"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  onClick={handleAddTransaction}
+                  className="flex-1 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700"
+                >
+                  Adicionar
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
